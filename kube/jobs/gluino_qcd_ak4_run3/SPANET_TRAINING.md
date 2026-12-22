@@ -40,7 +40,8 @@ That warning is expected and is not an error. Consequences:
     sample's own pt-hat composition. Add the weights and retrain the head if that turns out
     to matter for the limit.
 
-Launch: kube/jobs/gluino_qcd_ak4_run3/train_presel_500_2500_pairwise.yaml
+Launch: kube/jobs/gluino_qcd_ak4_run3/train_presel_500_2500_pairwise.yaml (main)
+        kube/jobs/gluino_qcd_ak4_run3/train_presel_500_2500_vanilla.yaml  (no-pairwise control)
 Resume after an interruption: add  -cf <path to .ckpt>  to the spanet.train command.
 
 WHAT IT ACTUALLY NEEDS (measured 2026-12-21, after an OOM)
@@ -72,3 +73,43 @@ If 128Gi ever OOMs, do not raise it further; halve the replication instead by go
 The test file is loaded by every rank and never used during training ("This is not used in
 the main training script", jet_reconstruction_base.py). Dropping testing_file from the option
 would save 0.50 GiB per rank -- not worth breaking the evaluation scripts that read it.
+
+THE PAIRWISE / NO-PAIRWISE CONTROL EXPERIMENT (2026-12-21)
+-----------------------------------------------------------
+Four option files now sit in option_files/combined_ak4_qcd_gluino_run3/:
+
+    presel_500_2500_pairwise_balanced_class.json     <- the main training
+    presel_500_2500_balanced_class.json              <- its control
+    full_500_2500_pairwise_balanced_class.json
+    full_500_2500_balanced_class.json
+
+Within each pair the files differ in EXACTLY one line, checked with diff:
+
+    "use_pairwise_interactions": true   ->   false
+
+Nothing else moves -- architecture, optimiser, losses, learning rate, dropout,
+and `"dataset_randomization": 0`, so both runs see the same events in the same
+order. It is the same single-line split that separates the octet's
+500_1500_balanced_class.json from its _pairwise_ twin, so the gluino and octet
+pairwise comparisons mean the same thing.
+
+The two job files likewise differ in only three lines (job name, -of, -n):
+
+    train_presel_500_2500_pairwise.yaml
+    train_presel_500_2500_vanilla.yaml
+
+**Keep --gpus 4 and --batch_size 2048 identical in both.** SPANet's batch_size is
+per process, so the effective batch is batch_size x num_gpu. Dropping the control
+to 2 GPUs because they happen to be free would quietly halve its effective batch
+and the comparison would no longer be controlled. `"num_gpu"` in the option JSON
+must match `--gpus` as well: steps_per_epoch is
+`len(training_dataset) // (batch_size * num_gpu)`.
+
+Host memory is unchanged by the switch -- it is set by the dataset (4 ranks x
+21.37 GiB peak), not the model -- so the control also asks for 128Gi. Pairwise
+attention costs GPU memory as O(n_jets^2), but at 10 jets and hidden_dim 96 that
+is small; measured on an RTX 3090 the pairwise run sits at 17.7 of 24 GB.
+
+Compare the two under /maad-vol/logs/:
+    ak4_qcd_gluino_run3_presel_500_2500_pairwise
+    ak4_qcd_gluino_run3_presel_500_2500_vanilla

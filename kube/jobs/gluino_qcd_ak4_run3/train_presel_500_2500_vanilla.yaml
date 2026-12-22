@@ -1,0 +1,99 @@
+# CONTROL EXPERIMENT for train_presel_500_2500_pairwise.yaml: the same training
+# with pairwise interactions OFF, so the two runs isolate what that one feature
+# is worth on the gluino trijet problem.
+#
+# The option files differ in EXACTLY one line, verified by diff:
+#     "use_pairwise_interactions": true   ->   false
+# Everything else is byte-identical -- architecture, optimiser, losses,
+# learning rate, dropout, and "dataset_randomization": 0, so both runs see the
+# same events in the same order. This is the same single-line split that
+# separates the octet's 500_1500_balanced_class.json from its _pairwise_ twin.
+#
+# Keep --gpus 4 and --batch_size 2048 the same as the pairwise run even if only
+# 2 GPUs are free. SPANet's batch_size is per process, so the effective batch is
+# batch_size x num_gpu; changing the GPU count changes the optimisation and the
+# comparison stops being controlled. It also feeds steps_per_epoch
+# (len(dataset) // (batch_size * num_gpu)), and "num_gpu" in the option JSON
+# must match --gpus.
+#
+# 128Gi for the same reason as the pairwise run -- see that file's header and
+# NRP.md 2.6. Host memory is set by the dataset (4 ranks x 21.37 GiB peak), not
+# by the model, so turning pairwise off does not reduce it. Pairwise attention
+# is O(n_jets^2) in GPU memory, but at 10 jets and hidden_dim 96 that is small,
+# so this run should if anything be slightly faster per epoch.
+#
+# Expect both to need resuming; add  -cf <path to .ckpt>  to the command.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    jobgroup: gluino-job-train
+  name: gluino-job-train-ak4-run3-presel-500-2500-vanilla
+spec:
+  backoffLimit: 0
+  parallelism: 1
+  template:
+    spec:
+      containers:
+      - name: training
+        image: gitlab-registry.nrp-nautilus.io/jmduarte/hhh:latest
+        command:
+        - "/bin/bash"
+        - "-c"
+        - >
+          cd /maad-vol/SPANet &&
+          pip install -e . &&
+          python -m spanet.train
+          -of /maad-vol/option_files/combined_ak4_qcd_gluino_run3/presel_500_2500_balanced_class.json
+          -l /maad-vol/logs
+          -n ak4_qcd_gluino_run3_presel_500_2500_vanilla
+          --epochs 500 --gpus 4 --batch_size 2048
+        resources:
+          limits:
+            memory: 128Gi
+            cpu: "8"
+            nvidia.com/gpu: "4"
+          requests:
+            memory: 128Gi
+            cpu: "8"
+            nvidia.com/gpu: "4"
+        volumeMounts:
+        - name: dshm
+          mountPath: /dev/shm
+        - mountPath: /maad-vol
+          name: maad-vol
+      volumes:
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: maad-vol
+        persistentVolumeClaim:
+          claimName: maad-vol
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: topology.kubernetes.io/zone
+                operator: In
+                values:
+                - ucsd
+                - ucsd-sdsc
+                - ucsd-sdsc-400g
+                - ucsd-sdsc-yu
+                - ucsd-sdsc-expanse
+                - ucsd-nrp
+                - ucsd-t2
+              - key: nvidia.com/gpu.product
+                operator: In
+                values:
+                - NVIDIA-GeForce-RTX-4090
+                - NVIDIA-GeForce-RTX-3090
+                - NVIDIA-GeForce-RTX-2080-Ti
+                - NVIDIA-A10
+                - NVIDIA-TITAN-RTX
+                - NVIDIA-RTX-A5000
+                - Quadro-RTX-6000
+                - Tesla-V100-SXM2-32GB
