@@ -155,3 +155,13 @@ If this keeps costing more than it buys, the lever to reach for is the
 gpu.product list -- prefer the datacenter parts already in it (A10, RTX-A5000,
 Quadro-RTX-6000, Tesla-V100) over the consumer 3090/4090 -- NOT fewer GPUs and
 NOT a smaller batch, either of which would void the controlled comparison.
+
+Watch either arm with:
+
+    ./watch_training.sh pairwise      # the main run
+    ./watch_training.sh vanilla       # the no-pairwise control
+
+It polls to the end of the run, not just through the dataset-load window, and
+reports a backoffLimit retry as "SELF-HEALED" with the dead node's GPU
+conditions. It used to live in a scratch directory and was lost to a reboot,
+which is why it is in the repo now.
