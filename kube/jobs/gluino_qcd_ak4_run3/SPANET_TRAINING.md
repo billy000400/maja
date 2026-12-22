@@ -93,7 +93,8 @@ order. It is the same single-line split that separates the octet's
 500_1500_balanced_class.json from its _pairwise_ twin, so the gluino and octet
 pairwise comparisons mean the same thing.
 
-The two job files likewise differ in only three lines (job name, -of, -n):
+The two job files likewise differ in only four lines, all of them the run's own
+name (job name, the resume-checkpoint glob, -of, -n):
 
     train_presel_500_2500_pairwise.yaml
     train_presel_500_2500_vanilla.yaml
@@ -113,3 +114,44 @@ is small; measured on an RTX 3090 the pairwise run sits at 17.7 of 24 GB.
 Compare the two under /maad-vol/logs/:
     ak4_qcd_gluino_run3_presel_500_2500_pairwise
     ak4_qcd_gluino_run3_presel_500_2500_vanilla
+
+
+NODE GPU FAULTS ARE THE LIMIT, NOT MEMORY (2026-12-22)
+------------------------------------------------------
+Both arms died the same way within 14 hours of each other, on two different
+nodes, after running cleanly for ~2.5 h at full tilt:
+
+    pairwise  k8s-chase-ci-07  22:23 -> 01:07 PST  2h44m  3 epochs
+    vanilla   ry-gpu-08        07:46 -> 10:11 PST  2h23m  2 epochs
+
+The vanilla pod survived long enough to be caught in the act, and its log is
+the clearest statement of what happens:
+
+    Epoch 2/499  2329/2437  0:42:26
+    [W CUDAGuardImpl.h:124] CUDA warning: unspecified launch failure
+    terminate called after throwing an instance of 'c10::Error'
+      what():  CUDA error: unspecified launch failure
+    exit 139 (SIGSEGV)
+
+Afterwards each node reported GPUFailed=GPUDisconnected, NVRMRPCFailed, and in
+ry-gpu-08's case GPUNVLinkFailed=GPUNVLinkResetRequired, and lost its
+nvidia.com/gpu.product label. Both are nautilus.io/gpu-tier=consumer,
+gpu-class=rtx3090. The GPU fell off the bus under sustained 4-way 100% load.
+
+Scale: the cluster normally carries ~8 of 537 nodes flagged GPUFailed, and
+picks up a new one every two or three days. We hit two in fourteen hours. That
+is not coincidence, it is load-correlated, and it means **4x consumer RTX 3090
+has an effective MTBF of about 2.5 h for this job.** k8s-chase-ci-07 cleared
+itself within ~5 h, so these are transient wedges, not dead hardware.
+
+Two consequences:
+  - A wedged node de-labels itself, so it drops out of the gpu.product affinity
+    on its own. Never add a hostname blocklist; it would be stale within hours.
+  - Design for interruption, not against it. Checkpoints are per epoch (~42 min),
+    both jobs now resume from the newest last.ckpt automatically, and
+    backoffLimit is 6 so a lost pod is replaced without waiting for a human.
+
+If this keeps costing more than it buys, the lever to reach for is the
+gpu.product list -- prefer the datacenter parts already in it (A10, RTX-A5000,
+Quadro-RTX-6000, Tesla-V100) over the consumer 3090/4090 -- NOT fewer GPUs and
+NOT a smaller batch, either of which would void the controlled comparison.

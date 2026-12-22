@@ -23,6 +23,17 @@
 # so this run should if anything be slightly faster per epoch.
 #
 # Expect both to need resuming; add  -cf <path to .ckpt>  to the command.
+#
+# SELF-HEALING RESUME (2026-12-22, after two node GPU faults in 14 h). The
+#   -cf path is no longer hardcoded: the command picks the newest last.ckpt
+#   across all version_* dirs by mtime, and backoffLimit went 0 -> 6, so a pod
+#   lost to a wedged node is replaced and carries on from the last epoch
+#   instead of waiting for a human. ${CKPT:+-cf $CKPT} expands to nothing when
+#   no checkpoint exists yet, so a fresh run still works.
+#   This touches NO experimental variable -- gpus, batch_size, memory, cpu, the
+#   zone pin and the gpu.product list are all unchanged, and the pairwise and
+#   vanilla job files still differ in exactly the same three lines (name, -of,
+#   -n). Set backoffLimit back to 0 if you want a failure to stay put.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -30,7 +41,7 @@ metadata:
     jobgroup: gluino-job-train
   name: gluino-job-train-ak4-run3-presel-500-2500-vanilla
 spec:
-  backoffLimit: 0
+  backoffLimit: 6
   parallelism: 1
   template:
     spec:
@@ -43,11 +54,14 @@ spec:
         - >
           cd /maad-vol/SPANet &&
           pip install -e . &&
+          CKPT=$(ls -t /maad-vol/logs/ak4_qcd_gluino_run3_presel_500_2500_vanilla/version_*/checkpoints/last.ckpt 2>/dev/null | head -1) &&
+          echo "RESUMING FROM ${CKPT:-nothing, fresh start}" &&
           python -m spanet.train
           -of /maad-vol/option_files/combined_ak4_qcd_gluino_run3/presel_500_2500_balanced_class.json
           -l /maad-vol/logs
           -n ak4_qcd_gluino_run3_presel_500_2500_vanilla
           --epochs 500 --gpus 4 --batch_size 2048
+          ${CKPT:+-cf $CKPT}
         resources:
           limits:
             memory: 128Gi
