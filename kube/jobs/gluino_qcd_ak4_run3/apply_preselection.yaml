@@ -1,0 +1,62 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    jobgroup: gluino-qcd-ak4-run3
+  name: gluino-qcd-ak4-run3-preselect
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: preselect
+        image: gitlab-registry.nrp-nautilus.io/jmduarte/hhh:latest
+        command:
+        - "/bin/bash"
+        - "-c"
+        - >-
+          cd /maad-vol/data/combined_ak4_qcd_gluino_run3_after_pre_selection_dataset &&
+          python apply_preselection_ak4_qcd_gluino.py --mode trijet
+          2>&1 | tee preselection_run_trijet.log
+        resources:
+          limits:
+            cpu: "8"
+            memory: 30Gi
+          requests:
+            cpu: "8"
+            memory: 30Gi
+        volumeMounts:
+        - mountPath: /maad-vol
+          name: maad-vol
+      volumes:
+      - name: maad-vol
+        persistentVolumeClaim:
+          claimName: maad-vol
+      # maad-vol (CephFS) lives in San Diego: a far node crawls on /maad-vol.
+      # A *preferred* host affinity is not enough -- see combine_split.yaml.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: topology.kubernetes.io/zone
+                operator: In
+                values:
+                - ucsd
+                - ucsd-sdsc
+                - ucsd-sdsc-400g
+                - ucsd-sdsc-yu
+                - ucsd-sdsc-expanse
+                - ucsd-nrp
+                - ucsd-t2
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - nrp-ai-100-01.sdsc.optiputer.net
+                - k8s-haosu-17.sdsc.optiputer.net
+                - patternlab.calit2.optiputer.net

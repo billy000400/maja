@@ -1,0 +1,62 @@
+# Gluino pair production with RPV decay go -> u d s (three resolved AK4 jets per gluino),
+# TRAINED AGAINST QCD: adds the event classification head on top of assign_resolved_gluino_uds.yaml.
+#
+# Difference from assign_resolved_gluino_uds.yaml (the Nov-20 assignment-only file) is the
+# CLASSIFICATIONS block alone; INPUTS, EVENT and PERMUTATIONS are byte-identical.
+# This is the gluino analogue of assign_resolved_ss4g_qcd_octet.yaml.
+#
+# Inputs are identical to assign_resolved_ss4g.yaml (octet): Jets/flavor (truth) is NOT used.
+# Particle and daughter names match the HDF5 targets TARGETS/go{1,2}/q{1,2,3} exactly;
+# TARGETS/gs1, gs2, */mask, */ms, */pt in the files are not read.
+# CLASSIFICATIONS/EVENT/pass_region{1,2,3,4} are also not read -- they are downstream flags.
+# ---------------------------------------------------
+# REQUIRED - INPUTS - List all inputs to SPANet here.
+# ---------------------------------------------------
+INPUTS:
+  SEQUENTIAL:
+    Jets:
+      pt: log_normalize
+      eta: normalize
+      sinphi: none
+      cosphi: none
+      mass: normalize
+      ptd: normalize
+      ncharged: normalize
+      nneutrals: normalize
+      meansqdeltar: normalize
+  GLOBAL:
+
+
+# ----------------------------------------------------------------------
+# REQUIRED - EVENT - Complete list of resonance particles and daughters.
+# ----------------------------------------------------------------------
+EVENT:
+  go1:
+    - q1: Jets
+    - q2: Jets
+    - q3: Jets
+  go2:
+    - q1: Jets
+    - q2: Jets
+    - q3: Jets
+
+# ---------------------------------------------------------
+# REQUIRED KEY - PERMUTATIONS - List of valid permutations.
+# A flat list of 3 expands to all pairwise swaps -> full S3 symmetry over the quarks.
+# ---------------------------------------------------------
+PERMUTATIONS:
+    EVENT:
+      - [ go1, go2 ]
+    go1:
+      - [ q1, q2, q3 ]
+    go2:
+      - [ q1, q2, q3 ]
+
+
+REGRESSIONS:
+# -----------------------------------------------------------------------------
+# CLASSIFICATIONS - 0 = QCD background, 1 = gluino signal.
+# -----------------------------------------------------------------------------
+CLASSIFICATIONS:
+  EVENT:
+    - signal_category

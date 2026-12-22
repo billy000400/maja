@@ -1,0 +1,119 @@
+# Main gluino SPANet training: jet assignment + QCD-vs-signal classification,
+# all 21 mass points (500-2500 GeV), on the CMS trijet pre-selected dataset.
+#
+# 4 GPUs, batch 2048, 500 epochs. Run as a Job, not a pod: NRP caps a pod's
+# activeDeadlineSeconds at 6 h (NRP.md 2.1).
+#
+# Differences from /maad-vol/hhh_analysis/kube/gluino-ak4-run3-presel-500-1500-pairwise.yaml:
+#   - hard topology.kubernetes.io/zone pin (that template had none; see NRP.md 2.4 --
+#     maad-vol is in San Diego and a far node makes training crawl on I/O)
+#   - memory 64Gi -> 128Gi, /dev/shm back to 8Gi. ATTEMPT 1 WITH 64Gi WAS
+#     OOMKilled (exit 137) 2m35s into the run, right at "Initializing
+#     distributed: GLOBAL_RANK: 0, MEMBER: 1/4". Measured afterwards by loading
+#     the three datasets the LightningModule builds (train 19,971,148 +
+#     val 1,051,113 + the full test file 1,106,266) in one process:
+#         one rank: steady RSS 10.14 GiB, PEAK RSS 21.37 GiB
+#     The peak is 2.1x the steady state because the h5py read allocates the
+#     whole column before it is sliced and converted to a tensor. Every DDP
+#     rank builds its own copy of all three datasets (jet_reconstruction_base.py
+#     create_datasets; DistributedSampler shards indices only, not storage), and
+#     all four ranks load at the same moment, so the pod's peak is 4 x 21.37 =
+#     85.5 GiB plus the CUDA context and model per rank. 64Gi could never fit it.
+#     My earlier 427 bytes/event figure came from current RSS, not peak -- it
+#     described the steady state and missed exactly the transient that the
+#     cgroup OOM killer counts.
+#     128Gi still schedules: of the in-zone, untolerated-taint-free nodes with
+#     >=4 free GPUs, only k8s-chase-ci-10 (131 GiB allocatable) and patternlab
+#     drop out; ry-gpu-08 has 528 GiB, knuron 462, k8s-4090-01 792,
+#     k8s-chase-ci-07 196, the haosu 2080-Ti nodes 376-394.
+#     /dev/shm is an emptyDir medium:Memory, whose pages count against this same
+#     limit, so it goes back to the 8Gi the proven template used.
+#   - for reference, the run this is modelled on (500-1500, 9.84 GiB of datasets,
+#     9.17M events) fit in 64Gi with the same 4 GPUs. This dataset is 22.79 GiB
+#     and 21.0M events, 2.3x larger, which is the whole of the difference.
+#   - cpu 16 -> 8: with 16 the pod would not schedule. Most in-zone 3090 capacity
+#     (the ry-gpu-* nodes) is behind a nautilus.io/reservation taint we cannot
+#     tolerate, and the untainted 3090/4090 nodes have only 20-28 cores in total.
+#     SPANet uses num_dataloader_workers=4, so 8 cores is ample.
+#   - RTX-2080-Ti added to the product list: 6 untainted in-zone nodes with 5-8
+#     free GPUs, vs 2 for 3090/4090. 11 GB VRAM holds this model (hidden_dim 96,
+#     512 events per GPU at batch 2048 over 4 ranks).
+#   - the unused SPANet init-container clone is dropped; the command installs
+#     /maad-vol/SPANet in place, which is what actually gets used
+#
+# To resume after an interruption, append to the command:
+#   -cf /maad-vol/logs/ak4_qcd_gluino_run3_presel_500_2500_pairwise/version_N/checkpoints/<file>.ckpt
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    jobgroup: gluino-job-train
+  name: gluino-job-train-ak4-run3-presel-500-2500-pairwise
+spec:
+  backoffLimit: 0
+  parallelism: 1
+  template:
+    spec:
+      containers:
+      - name: training
+        image: gitlab-registry.nrp-nautilus.io/jmduarte/hhh:latest
+        command:
+        - "/bin/bash"
+        - "-c"
+        - >
+          cd /maad-vol/SPANet &&
+          pip install -e . &&
+          python -m spanet.train
+          -of /maad-vol/option_files/combined_ak4_qcd_gluino_run3/presel_500_2500_pairwise_balanced_class.json
+          -l /maad-vol/logs
+          -n ak4_qcd_gluino_run3_presel_500_2500_pairwise
+          --epochs 500 --gpus 4 --batch_size 2048
+        resources:
+          limits:
+            memory: 128Gi
+            cpu: "8"
+            nvidia.com/gpu: "4"
+          requests:
+            memory: 128Gi
+            cpu: "8"
+            nvidia.com/gpu: "4"
+        volumeMounts:
+        - name: dshm
+          mountPath: /dev/shm
+        - mountPath: /maad-vol
+          name: maad-vol
+      volumes:
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: maad-vol
+        persistentVolumeClaim:
+          claimName: maad-vol
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: topology.kubernetes.io/zone
+                operator: In
+                values:
+                - ucsd
+                - ucsd-sdsc
+                - ucsd-sdsc-400g
+                - ucsd-sdsc-yu
+                - ucsd-sdsc-expanse
+                - ucsd-nrp
+                - ucsd-t2
+              - key: nvidia.com/gpu.product
+                operator: In
+                values:
+                - NVIDIA-GeForce-RTX-4090
+                - NVIDIA-GeForce-RTX-3090
+                - NVIDIA-GeForce-RTX-2080-Ti
+                - NVIDIA-A10
+                - NVIDIA-TITAN-RTX
+                - NVIDIA-RTX-A5000
+                - Quadro-RTX-6000
+                - Tesla-V100-SXM2-32GB

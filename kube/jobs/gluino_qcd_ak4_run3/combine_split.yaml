@@ -1,0 +1,62 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    jobgroup: gluino-qcd-ak4-run3
+  name: gluino-qcd-ak4-run3-combine
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: combine
+        image: gitlab-registry.nrp-nautilus.io/jmduarte/hhh:latest
+        command:
+        - "/bin/bash"
+        - "-c"
+        - >-
+          python /maad-vol/data/combined_ak4_qcd_gluino_run3_data/combine_split_ak4_qcd_gluino.py
+          2>&1 | tee /maad-vol/data/combined_ak4_qcd_gluino_run3_data/combine_run.log
+        resources:
+          limits:
+            cpu: "8"
+            memory: 30Gi
+          requests:
+            cpu: "8"
+            memory: 30Gi
+        volumeMounts:
+        - mountPath: /maad-vol
+          name: maad-vol
+      volumes:
+      - name: maad-vol
+        persistentVolumeClaim:
+          claimName: maad-vol
+      # maad-vol (CephFS) lives in San Diego: a far node crawls on /maad-vol.
+      # A *preferred* host affinity is not enough -- the first launch of this job
+      # landed on dtn-gpu2.kreonet.net (zone=korea). Pin to the UCSD zones hard.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: topology.kubernetes.io/zone
+                operator: In
+                values:
+                - ucsd
+                - ucsd-sdsc
+                - ucsd-sdsc-400g
+                - ucsd-sdsc-yu
+                - ucsd-sdsc-expanse
+                - ucsd-nrp
+                - ucsd-t2
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - nrp-ai-100-01.sdsc.optiputer.net
+                - k8s-haosu-17.sdsc.optiputer.net
+                - patternlab.calit2.optiputer.net
