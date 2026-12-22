@@ -41,8 +41,30 @@
 #   - the unused SPANet init-container clone is dropped; the command installs
 #     /maad-vol/SPANet in place, which is what actually gets used
 #
+# ATTEMPT 2 (21 Dec 22:23:39 - 22 Dec 01:07:57 PST, k8s-chase-ci-07) ran 2h44m,
+#   finished 3 epochs (validation_average_jet_accuracy 0.033 -> 0.065 -> 0.072,
+#   ~42 min/epoch) and died mid-epoch 3. backoffLimit: 0 meant the Job gave up on
+#   that first pod, and NRP had already deleted the pod, so the container's exit
+#   code and last log lines are gone. The cause below is therefore circumstantial,
+#   but it is not memory:
+#     - the pod sat at 65.6 GiB of its 128Gi for the whole run (measured at 14 min),
+#       with the 85.5 GiB load transient long past, and three epochs had each
+#       repeated the same memory pattern without trouble
+#     - k8s-chase-ci-07 is one of only 8 of 537 GPU nodes flagged
+#       GPUFailed=GPUDisconnected, and one of only 5 with NVRMRPCFailed, and its
+#       flags are the most recent of all of them (05:56 / 05:57 PST, 22 Dec)
+#     - its kubelet restarted 05:32 PST, its nvidia.com/gpu.product label is now
+#       GONE (GPU feature discovery is down on it) and its GPU count has dropped
+#       from 6 capacity to 5 allocatable
+#   Because that label is gone the node no longer satisfies the gpu.product
+#   affinity below, so it excludes itself: no hostname blocklist is needed and
+#   none was added. Do NOT raise memory above 128Gi on the strength of this.
+#
 # To resume after an interruption, append to the command:
 #   -cf /maad-vol/logs/ak4_qcd_gluino_run3_presel_500_2500_pairwise/version_N/checkpoints/<file>.ckpt
+# ATTEMPT 3 does exactly that, from version_1's last.ckpt (end of epoch 2). The
+# -cf path reaches trainer.fit(ckpt_path=...), so epoch, global_step, optimizer
+# and LR-scheduler state all come back; it writes a fresh version_2 log dir.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -68,6 +90,7 @@ spec:
           -l /maad-vol/logs
           -n ak4_qcd_gluino_run3_presel_500_2500_pairwise
           --epochs 500 --gpus 4 --batch_size 2048
+          -cf /maad-vol/logs/ak4_qcd_gluino_run3_presel_500_2500_pairwise/version_1/checkpoints/last.ckpt
         resources:
           limits:
             memory: 128Gi
