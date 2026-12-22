@@ -29,23 +29,44 @@ node_health() {
     && echo "  gpu.product: present" \
     || echo "  gpu.product: MISSING -- GPU feature discovery is down, node self-excludes"
 }
+# Billy wants validation_average_jet_accuracy in every status report. It is
+# written into the checkpoint FILENAMES, so there is no need to parse
+# tfevents -- just list them newest first. Needs a pod that mounts /maad-vol,
+# so it is silent while the pod is Pending.
+ckpt_progress() {
+  p=${1:-}
+  echo "--- $RUN: epoch / val_avg_jet_acc (newest first) ---"
+  if [ -z "$p" ]; then echo "  (no running pod to read /maad-vol from)"; return; fi
+  kubectl exec "$p" -- bash -c \
+    "ls -t /maad-vol/logs/$RUN/version_*/checkpoints/epoch=*.ckpt 2>/dev/null | head -6" 2>/dev/null \
+    | /usr/bin/sed -E 's|.*/version_([0-9]+)/checkpoints/epoch=([0-9]+)-step=([0-9]+)-validation_average_jet_accuracy=([0-9.]+)\.ckpt|  v\1  epoch \2  step \3  val_avg_jet_acc \4|' \
+    || echo "  (could not read checkpoints)"
+}
 snapshot() {
   p=$1
   kubectl top pod "$p" 2>&1 | tail -n +2
   kubectl exec "$p" -- nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv,noheader 2>&1
   kubectl logs "$p" --tail=3 2>&1 | grep -E "Epoch|RESUMING" || true
+  ckpt_progress "$p"
 }
 report_dead() {
   echo "=== $LABEL JOB IS DEAD at $(date '+%F %H:%M:%S %Z') (backoffLimit exhausted) ==="
   kubectl get job $JOB -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}' 2>&1
   kubectl get pod -l job-name=$JOB -o jsonpath='{range .items[*]}{.metadata.name} node={.spec.nodeName} phase={.status.phase}{"\n"}{range .status.containerStatuses[*]}  reason={.state.terminated.reason} exit={.state.terminated.exitCode} finished={.state.terminated.finishedAt}{"\n"}{end}{end}' 2>&1
   node_health "${1:-}"
+  # the pod is gone, so this is the last reading taken while it still ran
+  echo "--- last known progress ---"
+  echo "${LAST_CKPT:-  (none recorded)}"
   echo "--- last 40 log lines ---"; kubectl logs -l job-name=$JOB --tail=40 2>&1
   exit 0
 }
 
 echo "=== watching $LABEL ($JOB) from $(date '+%F %H:%M:%S %Z') ==="
 fails=0; lastphase=""; lastnode=""; restarts=0
+LAST_CKPT=""; ticks=0
+# how many polls between progress reports -- an epoch is ~42 min, so report
+# roughly every half hour and the log keeps a readable accuracy history
+PROGRESS_EVERY=$(( 1800 / POLL )); [ $PROGRESS_EVERY -lt 1 ] && PROGRESS_EVERY=1
 while :; do
   jstat=$(kubectl get job $JOB -o jsonpath='{.status.failed} {.status.succeeded}' 2>&1)
   if [ $? -ne 0 ]; then
@@ -71,12 +92,21 @@ while :; do
   if [ "$nfail" != "$restarts" ]; then
     echo "--- $LABEL SELF-HEALED at $(date '+%F %H:%M:%S %Z'): pod failure #$nfail, now on ${node:-<pending>} (pod $pod) ---"
     node_health "$lastnode"
+    echo "--- progress banked before the restart ---"
+    echo "${LAST_CKPT:-  (none recorded)}"
     restarts=$nfail
   fi
   if [ "$phase" != "$lastphase" ]; then
     echo "[$(date '+%F %H:%M:%S')] $LABEL pod $pod -> $phase ${node:+on $node}"
     [ "$phase" = "Running" ] && { sleep 60; snapshot "$pod"; }
     lastphase=$phase
+  fi
+  # periodic accuracy report, and keep the newest reading for report_dead
+  ticks=$((ticks+1))
+  if [ "$phase" = "Running" ] && [ $((ticks % PROGRESS_EVERY)) -eq 0 ]; then
+    LAST_CKPT=$(ckpt_progress "$pod")
+    echo "[$(date '+%F %H:%M:%S')] $LABEL progress"
+    echo "$LAST_CKPT"
   fi
   [ -n "$node" ] && lastnode=$node
   sleep $POLL

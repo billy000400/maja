@@ -161,7 +161,9 @@ Watch either arm with:
     ./watch_training.sh pairwise      # the main run
     ./watch_training.sh vanilla       # the no-pairwise control
 
-It polls to the end of the run, not just through the dataset-load window, and
+It reports validation_average_jet_accuracy per epoch (SPANet writes it into the
+checkpoint filename) about every half hour, polls to the end of the run rather
+than just through the dataset-load window, and
 reports a backoffLimit retry as "SELF-HEALED" with the dead node's GPU
 conditions. It used to live in a scratch directory and was lost to a reboot,
 which is why it is in the repo now.
