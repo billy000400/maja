@@ -22,7 +22,7 @@ metadata:
 spec:
   backoffLimit: 0
   parallelism: 1
-  activeDeadlineSeconds: 3600
+  activeDeadlineSeconds: 36000
   template:
     spec:
       containers:
@@ -45,11 +45,11 @@ spec:
           --epochs 1 --gpus 1 --batch_size 2048
         resources:
           limits:
-            memory: 40Gi
+            memory: 32Gi
             cpu: "2"
             nvidia.com/gpu: "1"
           requests:
-            memory: 40Gi
+            memory: 32Gi
             cpu: "2"
             nvidia.com/gpu: "1"
         volumeMounts:

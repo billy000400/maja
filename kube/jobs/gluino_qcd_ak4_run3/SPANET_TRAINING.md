@@ -167,3 +167,77 @@ than just through the dataset-load window, and
 reports a backoffLimit retry as "SELF-HEALED" with the dead node's GPU
 conditions. It used to live in a scratch directory and was lost to a reboot,
 which is why it is in the repo now.
+
+## THE QUEUE, NOT THE CONFIG, IS THE LIMIT (2026-12-22 night)
+
+Both arms sat Pending for hours -- pairwise 14 h, vanilla 7 h after its first
+self-heal -- so the affinity was audited against the live cluster rather than
+guessed at. `kubectl describe node` is Forbidden for this account, but
+`kubectl get nodes -o jsonpath` with the zone label selector is not, and that
+is enough to list every node, its `nvidia.com/gpu.product`, its GPU capacity,
+its allocatable cpu and memory, and its taints.
+
+The pool this job can actually reach, after the zone pin, the gpu.product list
+and the taints, is about ten nodes:
+
+| node | card | GPUs | alloc mem | note |
+|---|---|---|---|---|
+| k8s-4090-01 | RTX-4090 | 8 | 792 GB | |
+| k8s-chase-ci-07 | RTX-3090 | 6 | 196 GB | wedged attempt 2, since recovered |
+| knuron | RTX-3090 | 8 | 462 GB | only 20 cores |
+| ry-gpu-08 | RTX-3090 | 8 | 528 GB | wedged the vanilla arm; GPU feature discovery still down, so it advertises 0 GPUs and no product label |
+| k8s-haosu-03/05/07/09/11/12/23 | RTX-2080-Ti | 5-8 | 362-394 GB | seven nodes, 76 cores each |
+| k8s-chase-ci-10 | RTX-2080-Ti | 8 | 125.6 GiB | a 128Gi **request** can never fit here |
+
+Everything else is excluded, and two exclusions are worth knowing:
+
+- **ry-gpu-01 .. ry-gpu-16 carry `nautilus.io/reservation=NoSchedule`** -- all of
+  them except ry-gpu-06 and ry-gpu-08. That is someone else's reservation, so
+  the whole ucsd-sdsc-yu rack of RTX 3090s is off limits bar those two, and
+  ry-gpu-08 is the one the vanilla arm has been living on.
+- **The H100 and A100 nodes advertise no `nvidia.com/gpu` at all** (the
+  exp-19-* H100 boxes) or a capacity of 0 (node-1-*, node-2-*). They are not
+  schedulable through this resource, so adding them to the gpu.product list
+  would do nothing.
+
+So the binding constraint is other people's jobs, not the spec. What the spec
+can still do is widen the funnel, and three changes were made:
+
+- **cpu request 8 -> 4.** Took the scheduler's "Insufficient cpu" bucket from
+  11 nodes to 7. The dataset is held in RAM, so the cores feed collate and the
+  optimizer step, not disk reads.
+- **memory request 128Gi -> 110Gi, limit left at 128Gi.** Scheduling is done on
+  the *request*; the OOM killer enforces the *limit*. So this is strictly more
+  schedulable with exactly the protection 128Gi always gave, and it is what
+  makes a node like k8s-chase-ci-10 (125.6 GiB allocatable, 8 cards) reachable
+  at all. 110Gi is still 29% above the 85.5 GiB peak measured across 4 ranks.
+  NRP's admission policy caps the limit/request ratio at 1.2 -- 128/110 = 1.16
+  passes, and a matching cpu burst (8/4 = 2.0) was rejected and reverted.
+- **backoffLimit 6 -> 20.** A ten-hour unattended window at the measured ~2.5 h
+  MTBF of the consumer cards can burn through six restarts.
+
+None of these is an experimental variable: gpus, batch_size, the zone pin and
+the gpu.product list are untouched, so the pairwise/vanilla comparison holds.
+
+### Is 11 GB of VRAM enough? (open, probed)
+
+`NVIDIA-GeForce-RTX-2080-Ti` is an 11 GB card and has been in the gpu.product
+list from the start, but every run so far has landed on a 24 GB RTX 3090, so
+the assumption has never been tested -- and seven of the ten reachable nodes
+are 2080-Ti. With backoffLimit now 20, a wrong assumption is expensive: the job
+would land, fail on VRAM, and crash-loop through its whole retry budget.
+
+The arithmetic says it is fine. The model is small: `hidden_dim` 96,
+`transformer_dim` 96, 8 encoder layers, 6 heads. At batch 2048 and ~12 jets an
+activation tensor is 2048 x 12 x 96 x 4 B = 9.4 MB, and the pairwise
+interaction tensor, the biggest thing in the graph, is
+2048 x 12 x 12 x 96 x 4 B = 113 MB per layer. That is a few GB in total, which
+is consistent with the 3090 runs sitting at 100% *compute* utilisation rather
+than thrashing memory.
+
+`vram_probe_11gb.yaml` is queued to confirm it: one GPU on a GTX-1080-Ti or
+TITAN-Xp -- cards the trainings deliberately do not ask for, so it competes
+with nobody -- running a real rank at the real batch size with nvidia-smi
+sampled every 20 s. It has a ten-hour deadline so it can land whenever a card
+frees. If it ever reports a peak near 11 GB, drop RTX-2080-Ti from both
+gpu.product lists before the next long unattended run.
