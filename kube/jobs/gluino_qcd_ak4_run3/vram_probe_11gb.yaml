@@ -1,0 +1,88 @@
+# VRAM PROBE (2026-12-22). Does one SPANet rank at --batch_size 2048 fit in an
+# 11-12 GB card?
+#
+# Why it matters: the training's gpu.product list already contains
+# NVIDIA-GeForce-RTX-2080-Ti, an 11 GB card, but the job has never actually
+# landed on one -- every run so far has been on a 24 GB RTX 3090. So the list
+# carries an untested assumption. If 11 GB is not enough, the 2080-Ti entry is
+# a landmine: with backoffLimit 20 the job could land on one of the seven free
+# haosu 2080-Ti nodes and crash-loop through its whole retry budget. If 11 GB
+# IS enough, the pool can safely grow by k8s-ravi-01 (8x TITAN-Xp) and
+# k8s-chase-ci-04 (6x GTX-1080-Ti), both untainted and idle to this account.
+#
+# One GPU, same batch_size as a real rank (SPANet's batch_size is per process),
+# its own -n so it cannot touch the real runs' logs or checkpoints, and a hard
+# one-hour deadline so it cleans itself up unattended.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    jobgroup: gluino-job-train
+  name: gluino-vram-probe-11gb
+spec:
+  backoffLimit: 0
+  parallelism: 1
+  activeDeadlineSeconds: 3600
+  template:
+    spec:
+      containers:
+      - name: probe
+        image: gitlab-registry.nrp-nautilus.io/jmduarte/hhh:latest
+        command:
+        - "/bin/bash"
+        - "-c"
+        - >
+          nvidia-smi --query-gpu=name,memory.total --format=csv &&
+          ( while true; do
+          echo "VRAM $(date -u +%H:%M:%S) $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader)";
+          sleep 20; done & ) &&
+          cd /maad-vol/SPANet &&
+          pip install -e . &&
+          python -m spanet.train
+          -of /maad-vol/option_files/combined_ak4_qcd_gluino_run3/presel_500_2500_pairwise_balanced_class.json
+          -l /maad-vol/logs
+          -n vram_probe_11gb
+          --epochs 1 --gpus 1 --batch_size 2048
+        resources:
+          limits:
+            memory: 40Gi
+            cpu: "2"
+            nvidia.com/gpu: "1"
+          requests:
+            memory: 40Gi
+            cpu: "2"
+            nvidia.com/gpu: "1"
+        volumeMounts:
+        - name: dshm
+          mountPath: /dev/shm
+        - mountPath: /maad-vol
+          name: maad-vol
+      volumes:
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: maad-vol
+        persistentVolumeClaim:
+          claimName: maad-vol
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: topology.kubernetes.io/zone
+                operator: In
+                values:
+                - ucsd
+                - ucsd-sdsc
+                - ucsd-sdsc-400g
+                - ucsd-sdsc-yu
+                - ucsd-sdsc-expanse
+                - ucsd-nrp
+                - ucsd-t2
+              - key: nvidia.com/gpu.product
+                operator: In
+                values:
+                - NVIDIA-GeForce-GTX-1080-Ti
+                - NVIDIA-TITAN-Xp

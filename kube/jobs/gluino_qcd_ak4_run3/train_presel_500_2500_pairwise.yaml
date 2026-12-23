@@ -82,13 +82,26 @@
 #   would have cost that 4 h, so it was left alone; it picks this up on its next
 #   resubmit.
 apiVersion: batch/v1
+# RELAXED FOR THE OVERNIGHT WINDOW (2026-12-22 20:50 PST). Both arms had been
+#   sitting Pending -- pairwise 14 h, vanilla 7 h after its first self-heal.
+#   The scheduler's own tally on the Pending pod was: 15 nodes short of free
+#   GPUs, 11 short of cpu, 10 short of memory, the rest excluded by taints or
+#   by this affinity. Two changes, neither of them an experimental variable:
+#     cpu 8 -> 4       opens the 11 nodes that had free GPUs but under 8 free
+#                      cores. The dataset is held in RAM, so the cores only
+#                      feed collate and the optimizer step, not disk reads.
+#     backoffLimit 20  a 10 h unattended window, at the measured ~2.5 h MTBF of
+#                      the consumer cards, needs more slack than 6 restarts.
+#   gpus, batch_size, memory, the zone pin and the gpu.product list are all
+#   untouched, so the pairwise/vanilla comparison is unaffected.
+#
 kind: Job
 metadata:
   labels:
     jobgroup: gluino-job-train
   name: gluino-job-train-ak4-run3-presel-500-2500-pairwise
 spec:
-  backoffLimit: 6
+  backoffLimit: 20
   parallelism: 1
   template:
     spec:
@@ -112,11 +125,11 @@ spec:
         resources:
           limits:
             memory: 128Gi
-            cpu: "8"
+            cpu: "4"
             nvidia.com/gpu: "4"
           requests:
             memory: 128Gi
-            cpu: "8"
+            cpu: "4"
             nvidia.com/gpu: "4"
         volumeMounts:
         - name: dshm
