@@ -95,6 +95,26 @@ apiVersion: batch/v1
 #   gpus, batch_size, memory, the zone pin and the gpu.product list are all
 #   untouched, so the pairwise/vanilla comparison is unaffected.
 #
+# 11 GB CARDS ARE OUT (2026-12-23, measured). vram_probe_11gb landed on
+#   patternlab's TITAN-Xp and died two minutes in:
+#     torch.cuda.OutOfMemoryError: Tried to allocate 20.00 MiB
+#     (GPU 0; 11.90 GiB total capacity; 10.25 GiB already allocated;
+#      13.56 MiB free; 11.46 GiB reserved in total by PyTorch)
+#   in branch_decoder -> gated_transformer -> gru_block, i.e. in the ordinary
+#   forward pass, not in some one-off allocation. So one rank at batch_size
+#   2048 needs more than 12 GB, and the estimate from hidden_dim that said "a
+#   few GB" was wrong -- the GRU gating blocks keep far more alive than the
+#   attention does.
+#
+#   NVIDIA-GeForce-RTX-2080-Ti (11 GB) has therefore been REMOVED from the
+#   gpu.product list below. It had been there from the start but was never
+#   landed on, and with backoffLimit at 20 it had become a trap: seven of the
+#   ten reachable nodes are haosu 2080-Ti boxes, and a landing there would have
+#   burned the whole retry budget in a crash-loop inside two hours.
+#
+#   Every card left in the list is 24 GB or more. Do not add a 16 GB card
+#   without probing it first; the measured floor is somewhere above 12 GB.
+#
 kind: Job
 metadata:
   labels:
@@ -165,7 +185,6 @@ spec:
                 values:
                 - NVIDIA-GeForce-RTX-4090
                 - NVIDIA-GeForce-RTX-3090
-                - NVIDIA-GeForce-RTX-2080-Ti
                 - NVIDIA-A10
                 - NVIDIA-TITAN-RTX
                 - NVIDIA-RTX-A5000
